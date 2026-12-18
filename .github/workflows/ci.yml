@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e '.[dev]'
+      - run: playwright install --with-deps chromium
+      - run: pytest -q
+
+  image:
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm   # native arm64, free for public repos
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/${{ github.repository_owner }}/${{ matrix.arch }}-stellantis-login
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read version from config.yaml
+        id: meta
+        run: echo "version=$(sed -nE 's/^version: *"?([^"]+)"?$/\1/p' config.yaml)" >> "$GITHUB_OUTPUT"
+
+      - name: Build
+        run: docker build -t "$IMAGE:${{ steps.meta.outputs.version }}" -t "$IMAGE:latest" .
+
+      - name: Smoke test (starts, Chromium launches, token from /data/options.json)
+        run: |
+          mkdir -p data && echo '{"api_token": "ci", "login_timeout_s": 30, "debug_screenshots": false}' > data/options.json
+          docker run -d --name smoke --shm-size 64m -p 8099:8099 -v "$PWD/data:/data:ro" "$IMAGE:latest"
+          for i in $(seq 1 60); do curl -sf localhost:8099/health && break; sleep 1; done
+          curl -sf localhost:8099/health
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST localhost:8099/ -H 'content-type: application/json' -d '{"url":"https://x.example/","email":"a","password":"b"}')" = 401
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST 'localhost:8099/?token=ci' -H 'content-type: application/json' -d '{"url":"https://x.example/","email":"a","password":"b"}')" = 400
+          ! docker logs smoke 2>&1 | grep -q 'token=ci'   # token must never reach the logs
+
+      - name: Push to GHCR
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker push "$IMAGE:${{ steps.meta.outputs.version }}"
+          docker push "$IMAGE:latest"
+
+      - if: always()
+        run: docker logs smoke 2>&1 | tail -20 || true
