@@ -10,7 +10,8 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 from playwright.async_api import async_playwright
 
-from stellantis_login.login import InvalidCredentials, get_code
+from stellantis_login.login import (AccountLocked, Captcha, InvalidCredentials, LoginRejected,
+                                    get_code)
 
 REDIRECT = "mymacsdk://oauth2redirect/fr"
 
@@ -18,7 +19,7 @@ LOGIN = b"""<html><body>
 <div class="grecaptcha-badge" style="width:256px;height:60px">badge</div>
 <form id="gigya-login-form" onsubmit="return go(event)">
   <input name="username"><input name="password" type="password">
-  <div class="gigya-error-msg" id="err">Invalid login or password</div>
+  <div class="gigya-error-msg gigya-form-error-msg" id="err"></div>
   <input type="submit" value="Login">
 </form>
 <script>
@@ -29,9 +30,17 @@ function go(e) {
   if (submits > 1) { document.title = 'DOUBLE-SUBMIT'; return false; }
   // Gigya-like: background request, form stays visible, then navigates.
   setTimeout(() => {
-    if (f.password.value === 'right' && f.username.value === 'me@x.com')
-      location = '/consent';
-    else document.getElementById('err').className += ' gigya-error-msg-active';
+    if (f.password.value === 'right' && f.username.value === 'me@x.com') {
+      location = '/consent'; return;
+    }
+    // Same markup as the live MyCitroen page: the code is a class.
+    const codes = {captcha: ['401020', 'Captcha required'],
+                   locked: ['403120', 'Account temporarily locked'],
+                   odd: ['400006', 'Something else']};
+    const [code, msg] = codes[f.password.value] || ['403042', 'Identifiant ou mot de passe invalide'];
+    const err = document.getElementById('err');
+    err.textContent = msg;
+    err.className += ' gigya-error-code-' + code + ' gigya-error-msg-active';
   }, 1500);
   return false;
 }
@@ -88,5 +97,14 @@ def test_full_flow_returns_code(server):
 
 
 def test_wrong_password_is_invalid_credentials_not_resubmitted(server):
-    with pytest.raises(InvalidCredentials):
+    with pytest.raises(InvalidCredentials) as e:
         asyncio.run(_login(server, "me@x.com", "wrong"))
+    assert str(e.value) == "Identifiant ou mot de passe invalide [403042]"
+
+
+@pytest.mark.parametrize("password, error", [
+    ("captcha", Captcha), ("locked", AccountLocked), ("odd", LoginRejected),
+])
+def test_gigya_error_codes(server, password, error):
+    with pytest.raises(error):
+        asyncio.run(_login(server, "me@x.com", password))

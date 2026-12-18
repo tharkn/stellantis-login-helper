@@ -31,9 +31,31 @@ class Timeout(LoginError):
     code = "timeout"
 
 
+class AccountLocked(LoginError):
+    code = "account_locked"
+
+
+class LoginRejected(LoginError):
+    """The login page showed an error we have no specific mapping for."""
+    code = "login_rejected"
+
+
+# Gigya (SAP Customer Data Cloud) error codes, read from the active error
+# element's `gigya-error-code-<n>` class.
+GIGYA_ERRORS = {
+    "403042": InvalidCredentials,  # seen live on MyCitroën: "Identifiant ou mot de passe invalide"
+    "401020": Captcha,             # "Login failed, captcha required" (not seen live)
+    "401021": Captcha,             # "Login failed, wrong captcha" (SAP-documented, not seen live)
+    "400021": Captcha,             # "CAPTCHA verification failed" (SAP-documented, not seen live)
+    "403120": AccountLocked,       # "Account temporarily locked" (may never be returned: SAP
+                                   #  notes locked accounts can come back as 403042 instead)
+}
+
+
 # Known-good selectors (Gigya login form, CVS consent form) come first; the
-# generic ones after them are fallbacks in case the pages change. VERIFY the
-# captcha and error selectors against a live failed login.
+# generic ones after them are fallbacks in case the pages change. The Gigya
+# error selector was verified on MyCitroën with a wrong password; the captcha
+# challenge selector has never been seen live.
 SEL = {
     "email": '#gigya-login-form input[name="username"], '
              "input[type=email], input[name*=mail i], input[name=username]",
@@ -48,8 +70,7 @@ SEL = {
     # which must not be treated as a captcha.
     "captcha": 'iframe[src*="recaptcha/api2/bframe"], iframe[src*="recaptcha/enterprise/bframe"], '
                'iframe[src*="hcaptcha"][src*="frame=challenge"]',
-    "error": ".gigya-error-msg-active, .gigya-form-error-msg.gigya-error-msg-active, "
-             "[role=alert], .alert-danger",
+    "error": ".gigya-error-msg-active, [role=alert], .alert-danger",
 }
 
 
@@ -118,7 +139,7 @@ async def _drive(page: Page, email: str, password: str, found: asyncio.Future) -
         if await _visible(page, SEL["captcha"]):
             raise Captcha("captcha challenge shown")
         if "password" in done and await _visible(page, SEL["error"]):
-            raise InvalidCredentials("login rejected")
+            raise await _login_error(page)
 
         action = None
         if "consent" not in done and await _visible(page, SEL["consent"]):
@@ -147,6 +168,21 @@ async def _drive(page: Page, email: str, password: str, found: asyncio.Future) -
             raise UnexpectedPage(page.url.split("?")[0])
 
         await asyncio.wait({found}, timeout=POLL_S)
+
+
+async def _login_error(page: Page) -> LoginError:
+    """Turn the page's visible error message into the matching LoginError."""
+    el = _shown(page, SEL["error"])
+    try:
+        text = " ".join((await el.inner_text()).split())[:200]
+        classes = await el.get_attribute("class") or ""
+    except Exception:
+        text, classes = "", ""
+    code = next((c.rsplit("-", 1)[1] for c in classes.split()
+                 if c.startswith("gigya-error-code-")), "")
+    cls = GIGYA_ERRORS.get(code, LoginRejected if code else InvalidCredentials)
+    log.info("login page error %s: %s", code or "(no code)", text)
+    return cls(f"{text} [{code}]" if code else text)
 
 
 async def _type(page: Page, selector: str, text: str) -> None:

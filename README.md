@@ -1,12 +1,34 @@
 # Stellantis Login Helper
 
-A small self-hosted web service that turns a Stellantis (Citroën, Peugeot, DS,
-Opel, Vauxhall) mobile-app OAuth login into an authorization `code`, so the
-Home Assistant Stellantis Vehicles integration can authenticate without a
-third-party server and without DevTools copy-pasting.
+A small self-hosted web service that turns a **MyCitroën** mobile-app OAuth
+login into an authorization `code`, so the Home Assistant Stellantis Vehicles
+integration can authenticate without a third-party server and without
+DevTools copy-pasting.
 
 Runs as a Home Assistant add-on (or any Docker host). Your password is used
 once, in memory, on your own network.
+
+> **Written by an AI.** This project was designed and written by Claude
+> (Anthropic's AI model) in Claude Code, at the request of and under the
+> direction of the repository owner, who tested it against their own car and
+> Home Assistant setup. Review it as you would any third-party code before
+> giving it your credentials.
+
+## Supported brands
+
+| Brand | App | Status |
+|---|---|---|
+| Citroën | MyCitroën | **Tested**: real logins, wrong-password handling |
+| Peugeot | MyPeugeot | ⚠️ Untested |
+| DS | MyDS | ⚠️ Untested |
+| Opel | MyOpel | ⚠️ Untested |
+| Vauxhall | MyVauxhall | ⚠️ Untested |
+
+**The other brands are untested.** They use the same Stellantis login
+platform, so the flow may work, but nobody has logged in with them. They are
+refused by default (`ALLOWED_HOST_SUFFIXES=citroen.com`); you can add their
+login hosts (`peugeot.com`, `driveds.com`, `opel.com`, `vauxhall.co.uk`) at
+your own risk. To add a brand properly, follow [AGENTS.md](AGENTS.md).
 
 ## How it works
 
@@ -61,10 +83,16 @@ which the integration shows as `message - status`. `timeout_page`,
 | 200 | `{"code": "…", "redirect_uri": "…"}` | Success |
 | 400 | `{"error": "bad_request"}` | Malformed URL, http(s) redirect, or host not allowed |
 | 401 | `{"error": "unauthorized"}` | Missing or wrong `X-Api-Token` (when configured) |
-| 422 | `{"error": "invalid_credentials"}` | The login page rejected email or password |
-| 422 | `{"error": "captcha"}` | A captcha appeared: use interactive login |
+| 422 | `{"error": "invalid_credentials", "detail": "…"}` | The login page rejected email or password (Gigya code 403042) |
+| 422 | `{"error": "captcha", "detail": "…"}` | A captcha challenge or a captcha error code (401020, 401021, 400021) |
+| 422 | `{"error": "account_locked", "detail": "…"}` | Account temporarily locked (403120) |
+| 422 | `{"error": "login_rejected", "detail": "…"}` | Any other error shown by the login page |
 | 502 | `{"error": "unexpected_page"}` | A page the state machine doesn't recognise (selectors need updating) |
 | 504 | `{"error": "timeout"}` | No code within the time limit |
+
+`detail` is the login page's own message and Gigya error code, e.g.
+`Identifiant ou mot de passe invalide [403042]`. On `POST /` it is appended to
+`message`.
 
 `GET /health` returns `{"ok": true}`.
 
@@ -84,7 +112,7 @@ which the integration shows as `message - status`. `timeout_page`,
 | Variable | Default | |
 |---|---|---|
 | `API_TOKEN` | empty (no check) | Shared secret for `X-Api-Token` |
-| `ALLOWED_HOST_SUFFIXES` | `citroen.com,peugeot.com,driveds.com,opel.com,vauxhall.co.uk,stellantis.com,mpsa.com` | Comma-separated |
+| `ALLOWED_HOST_SUFFIXES` | `citroen.com` | Comma-separated login hosts allowed in `url`/`authorize_url`. Other brands are untested, see above. |
 | `LOGIN_TIMEOUT_S` | `60` | Whole-login time limit |
 | `MAX_CONCURRENT_LOGINS` | `1` | |
 
@@ -113,10 +141,61 @@ docker build -t stellantis-login . && docker run -p 8099:8099 stellantis-login
 
 ## Status / TODO
 
-- [ ] **Run a live login.** Login and consent selectors come from the
-      working upstream worker (Gigya form, `#cvs_from`); the captcha and
-      error-message selectors are still unverified guesses.
-- [ ] Interactive fallback for captchas: run headed Chromium under Xvfb and
-      stream it through noVNC on the add-on's Ingress page; the user logs in by
-      hand, and the same redirect watcher returns the code
-      (`POST /v1/interactive` is stubbed, 501).
+### Done
+
+- [x] **Live login verified** (MyCitroën, France), both locally and from a
+      container on a Nomad host: the Stellantis Vehicles integration accepts
+      the code from `POST /`, exchanges it for tokens and loads the vehicle.
+- [x] amd64 + aarch64 images built and smoke-tested in CI, published to GHCR.
+
+### Login flow (MyCitroën)
+
+- [x] **Wrong password verified on the real page**: Gigya shows
+      `gigya-error-code-403042` ("Identifiant ou mot de passe invalide"); the
+      helper returns `invalid_credentials` with that message, without
+      resubmitting. Other Gigya codes are mapped (captcha, locked account,
+      anything else) and tested against the mock only.
+- [ ] **Captcha detection is unverified on the real page**: no captcha has
+      been triggered yet. The challenge selector (`recaptcha/api2/bframe`
+      iframe) and the captcha error codes come from documentation.
+- [ ] **Interactive fallback for captchas:** headed Chromium under Xvfb,
+      streamed via noVNC; the user logs in by hand and the same redirect
+      watcher returns the code (`POST /v1/interactive` is stubbed, 501).
+- Other brands are out of scope for now (see *Supported brands* and
+  [AGENTS.md](AGENTS.md)).
+
+### Diagnostics
+
+- [ ] **Log when a login starts** (and each step's duration): a timeout
+      currently only shows its end, so the start has to be inferred.
+- [ ] **Startup self-check of the network:** time a DNS lookup and a TCP
+      connect to the brand login hosts and warn when they're slow or far away.
+      Both real-world problems so far were DNS, not the code:
+      - dead resolvers in the host's `resolv.conf`: this image is Debian
+        (glibc), which tries resolvers one after another, so each lookup
+        waited ~8 s for timeouts and the login hit its time limit;
+      - geo-DNS: a resolver located (or seen) abroad sends Citroën/Stellantis
+        traffic to their Singapore endpoints (~300 ms per round trip), making
+        a login take 40–60 s instead of ~10 s.
+- [ ] **Default `LOGIN_TIMEOUT_S` to 90** in the code (it's 60; the app
+      options and the deployment already use 90).
+
+### Integration side
+
+- [ ] **Upstream: surface the helper's error message.** On reconfigure the
+      integration aborts with an untranslated reason, so every failure
+      (timeout, wrong password, captcha) shows as "Unknown error" in the UI
+      and nothing is logged; propose a fix to the Stellantis Vehicles
+      integration.
+
+### Packaging and docs
+
+- [ ] **Document running outside the HA Supervisor** (plain Docker, Nomad,
+      Kubernetes): HA Container installs can't install apps; include setting
+      the container's DNS servers.
+- [ ] **Use the prebuilt images in the HA app** (`image:` in `config.yaml`)
+      so installs don't build Chromium locally; tag images from releases and
+      bump `version` per release.
+- [ ] **Make the repo an HA app repository** (`repository.yaml` + app in a
+      subfolder) so it can be added by URL in the App store.
+- [ ] **Add a license.**

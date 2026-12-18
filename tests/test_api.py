@@ -17,7 +17,7 @@ def client(monkeypatch):
     async def fake_get_code(browser, url, redirect_uri, email, password, timeout_s):
         calls.append((url, redirect_uri, email, password))
         if password == "wrong":
-            raise InvalidCredentials("rejected")
+            raise InvalidCredentials("Identifiant ou mot de passe invalide [403042]")
         return "CODE123"
 
     monkeypatch.setattr(main, "get_code", fake_get_code)
@@ -38,7 +38,15 @@ def test_compat_success_matches_integration_contract(client):
 def test_compat_error_shape_is_message_and_code(client):
     r = client.post("/", json={**BODY, "password": "wrong"})
     assert r.status_code == 422
-    assert r.json() == {"message": "Email or password rejected", "code": 422}
+    assert r.json() == {"message": "Email or password rejected "
+                                   "(Identifiant ou mot de passe invalide [403042])", "code": 422}
+
+
+def test_only_citroen_by_default(client):
+    peugeot = AUTH.replace("idpcvs.citroen.com", "idpcvs.peugeot.com")
+    r = client.post("/", json={**BODY, "url": peugeot})
+    assert r.status_code == 400
+    assert client.calls == []
 
 
 def test_compat_rejects_foreign_host_without_logging_in(client):

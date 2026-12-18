@@ -11,7 +11,8 @@ from fastapi.responses import JSONResponse
 from playwright.async_api import async_playwright
 from pydantic import BaseModel, SecretStr
 
-from .login import LoginError, get_code
+from .login import (AccountLocked, Captcha, InvalidCredentials, LoginError,
+                    LoginRejected, get_code)
 from .redirect import BadRequest, expected_redirect
 
 # As a HA add-on, options arrive in /data/options.json; map them onto env vars.
@@ -25,9 +26,10 @@ if os.path.exists("/data/options.json"):
             os.environ.setdefault(key.upper(), str(value))
 
 API_TOKEN = os.environ.get("API_TOKEN", "")
+# Only MyCitroën has been tested. Other brands (peugeot.com, driveds.com,
+# opel.com, vauxhall.co.uk) can be enabled here at your own risk; see AGENTS.md.
 ALLOWED = [s.strip().lower() for s in os.environ.get(
-    "ALLOWED_HOST_SUFFIXES",
-    "citroen.com,peugeot.com,driveds.com,opel.com,vauxhall.co.uk,stellantis.com,mpsa.com",
+    "ALLOWED_HOST_SUFFIXES", "citroen.com",
 ).split(",") if s.strip()]
 TIMEOUT_S = float(os.environ.get("LOGIN_TIMEOUT_S", "60"))
 SLOTS = asyncio.Semaphore(int(os.environ.get("MAX_CONCURRENT_LOGINS", "1")))
@@ -35,7 +37,8 @@ SLOTS = asyncio.Semaphore(int(os.environ.get("MAX_CONCURRENT_LOGINS", "1")))
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("stellantis_login")
 
-STATUS = {"invalid_credentials": 422, "captcha": 422, "unexpected_page": 502, "timeout": 504}
+STATUS = {"invalid_credentials": 422, "captcha": 422, "account_locked": 422,
+          "login_rejected": 422, "unexpected_page": 502, "timeout": 504}
 
 
 @asynccontextmanager
@@ -62,19 +65,26 @@ MESSAGES = {
     "bad_request": "Invalid login URL",
     "invalid_credentials": "Email or password rejected",
     "captcha": "Captcha required: use manual mode",
+    "account_locked": "Account temporarily locked: try again later",
+    "login_rejected": "Login rejected by the login page",
     "unexpected_page": "Unrecognised login page",
     "timeout": "Login timed out",
 }
 
 
-def error(status: int, code: str) -> JSONResponse:
-    return JSONResponse({"error": code}, status_code=status)
+def error(status: int, code: str, detail: str | None = None) -> JSONResponse:
+    body = {"error": code}
+    if detail:
+        body["detail"] = detail
+    return JSONResponse(body, status_code=status)
 
 
-def compat_error(status: int, code: str) -> JSONResponse:
+def compat_error(status: int, code: str, detail: str | None = None) -> JSONResponse:
     # The integration shows non-2xx bodies as f"{message} - {code}".
-    return JSONResponse({"message": MESSAGES.get(code, code), "code": status},
-                        status_code=status)
+    message = MESSAGES.get(code, code)
+    if detail:
+        message = f"{message} ({detail})"
+    return JSONResponse({"message": message, "code": status}, status_code=status)
 
 
 def token_ok(given: str | None) -> bool:
@@ -83,7 +93,10 @@ def token_ok(given: str | None) -> bool:
 
 async def run_login(request: Request, authorize_url: str, email: str,
                     password: str) -> tuple[int, str, str | None]:
-    """Return (status, code_or_error_name, redirect_uri)."""
+    """Return (status, code, redirect_uri) or (status, error_name, detail).
+
+    detail is the login page's own error message, when it showed one.
+    """
     try:
         redirect_uri = expected_redirect(authorize_url, ALLOWED)
     except BadRequest as e:
@@ -95,7 +108,9 @@ async def run_login(request: Request, authorize_url: str, email: str,
                                     redirect_uri, email, password, TIMEOUT_S)
         except LoginError as e:
             log.info("login failed: %s", e.code)
-            return STATUS.get(e.code, 502), e.code, None
+            page_message = isinstance(e, (InvalidCredentials, Captcha, AccountLocked,
+                                          LoginRejected))
+            return STATUS.get(e.code, 502), e.code, (str(e) or None) if page_message else None
     log.info("login ok")
     return 200, result, redirect_uri
 
@@ -110,11 +125,11 @@ async def code(body: CodeRequest, request: Request,
                x_api_token: str | None = Header(default=None)):
     if not token_ok(x_api_token):
         return error(401, "unauthorized")
-    status, value, redirect_uri = await run_login(
+    status, value, extra = await run_login(
         request, body.authorize_url, body.email, body.password.get_secret_value())
     if status != 200:
-        return error(status, value)
-    return {"code": value, "redirect_uri": redirect_uri}
+        return error(status, value, extra)
+    return {"code": value, "redirect_uri": extra}
 
 
 class CompatRequest(BaseModel):
@@ -136,10 +151,10 @@ async def compat(body: CompatRequest, request: Request, token: str | None = None
     """
     if not token_ok(token or request.headers.get("x-api-token")):
         return compat_error(401, "unauthorized")
-    status, value, _ = await run_login(request, body.url, body.email,
-                                       body.password.get_secret_value())
+    status, value, extra = await run_login(request, body.url, body.email,
+                                           body.password.get_secret_value())
     if status != 200:
-        return compat_error(status, value)
+        return compat_error(status, value, extra)
     return {"code": value}
 
 

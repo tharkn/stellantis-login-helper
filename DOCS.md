@@ -1,9 +1,10 @@
 # Stellantis Login Helper
 
-Logs in to your Stellantis account (Citroën, Peugeot, DS, Opel, Vauxhall) for
-the **Stellantis Vehicles** integration, on your own Home Assistant machine,
-instead of the integration's public login server. Your password goes from Home
-Assistant to this app and on to Stellantis, nowhere else, and is never stored.
+Logs in to your MyCitroën account for the **Stellantis Vehicles**
+integration, on your own Home Assistant machine, instead of the integration's
+public login server. Other Stellantis brands are untested and disabled by
+default. Your password goes from Home Assistant to this app and on to
+Stellantis, nowhere else, and is never stored.
 
 ## Setup
 
@@ -33,6 +34,8 @@ Assistant to this app and on to Stellantis, nowhere else, and is never stored.
 | Message | Meaning |
 |---|---|
 | Email or password rejected | Check your credentials in the official app. |
+| Account temporarily locked | Too many failed logins: wait, then check in the official app. |
+| Login rejected by the login page | The page showed another error; its message is in brackets. |
 | Captcha required: use manual mode | Stellantis asked for a captcha; log in once with manual mode. |
 | Unrecognised login page | The login pages changed. Turn on `debug_screenshots` and retry. |
 | Login timed out | Stellantis was slow or unreachable; retry. |
