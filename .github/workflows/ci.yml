@@ -55,7 +55,10 @@ jobs:
           curl -sf localhost:8099/health
           test "$(curl -s -o /dev/null -w '%{http_code}' -X POST localhost:8099/ -H 'content-type: application/json' -d '{"url":"https://x.example/","email":"a","password":"b"}')" = 401
           test "$(curl -s -o /dev/null -w '%{http_code}' -X POST 'localhost:8099/?token=ci' -H 'content-type: application/json' -d '{"url":"https://x.example/","email":"a","password":"b"}')" = 400
-          ! docker logs smoke 2>&1 | grep -q 'token=ci'   # token must never reach the logs
+          if docker logs smoke 2>&1 | grep -q 'token=ci'; then   # token must never reach the logs
+            echo 'API token found in the logs'; exit 1
+          fi
+          curl -sf localhost:8099/metrics | grep -q '^stellantis_login_build_info'
 
       - name: Push to GHCR
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'

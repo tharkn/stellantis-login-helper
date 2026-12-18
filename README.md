@@ -96,6 +96,46 @@ which the integration shows as `message - status`. `timeout_page`,
 
 `GET /health` returns `{"ok": true}`.
 
+## Metrics
+
+`GET /metrics` serves Prometheus metrics (no token: they hold only outcomes,
+durations and timestamps, never emails, codes or tokens).
+
+| Metric | Type | Meaning |
+|---|---|---|
+| `stellantis_login_attempts_total{result}` | counter | Login attempts by outcome: `ok`, `invalid_credentials`, `captcha`, `account_locked`, `login_rejected`, `unexpected_page`, `timeout`, `error`, `bad_request`, `unauthorized` |
+| `stellantis_login_duration_seconds{result}` | histogram | Duration of each attempt |
+| `stellantis_login_step_seconds{step}` | histogram | Time from the start until `login_page`, `password`, `consent` and `code` were reached |
+| `stellantis_login_in_progress` | gauge | Logins running now |
+| `stellantis_login_last_attempt_success` | gauge | 1/0 for the last real attempt (`bad_request`/`unauthorized` don't count) |
+| `stellantis_login_last_attempt_timestamp_seconds`, `stellantis_login_last_success_timestamp_seconds` | gauge | When the last attempt ended / last succeeded |
+| `stellantis_login_probe_success` | gauge | 1 if the last probe found the login form, 0 if not, NaN before the first probe |
+| `stellantis_login_probe_seconds{phase}` | gauge | Last probe's `dns`, `connect` and `login_page` durations |
+| `stellantis_login_probe_failures_total{reason}` | counter | Failed probes by phase |
+| `stellantis_login_probe_last_run_timestamp_seconds` | gauge | When the last probe ran |
+| `stellantis_login_build_info{version}` | gauge | Running version |
+
+**The probe.** Real logins are rare (only when Home Assistant must log in
+again), so failures alone would show a broken workflow too late. Every
+`PROBE_INTERVAL_S` the service loads the MyCitroën login page **without
+credentials** and checks that the login form appears. It catches page
+changes, DNS trouble, far-away endpoints and a broken browser before a real
+login needs them. It is skipped while a real login runs.
+
+Suggested alerts:
+
+```promql
+# The login page can't be loaded or has changed (probe runs hourly)
+stellantis_login_probe_success == 0
+# The probe stopped running (service down, or scraping broken)
+time() - stellantis_login_probe_last_run_timestamp_seconds > 3 * 3600
+# The last real login failed for a reason other than a wrong password
+stellantis_login_last_attempt_success == 0
+  and on() increase(stellantis_login_attempts_total{result!~"ok|invalid_credentials|bad_request|unauthorized"}[1d]) > 0
+# Login page getting slow (the cause was DNS, twice)
+stellantis_login_probe_seconds{phase="login_page"} > 20
+```
+
 ## Security
 
 * Credentials are never written to disk or logs; each login uses a new
@@ -113,7 +153,9 @@ which the integration shows as `message - status`. `timeout_page`,
 |---|---|---|
 | `API_TOKEN` | empty (no check) | Shared secret for `X-Api-Token` |
 | `ALLOWED_HOST_SUFFIXES` | `citroen.com` | Comma-separated login hosts allowed in `url`/`authorize_url`. Other brands are untested, see above. |
-| `LOGIN_TIMEOUT_S` | `60` | Whole-login time limit |
+| `LOGIN_TIMEOUT_S` | `90` | Whole-login time limit |
+| `PROBE_INTERVAL_S` | `3600` | Seconds between login-page probes; `0` disables the probe |
+| `PROBE_URL` | MyCitroën (France) authorize URL | Page the probe loads |
 | `MAX_CONCURRENT_LOGINS` | `1` | |
 
 ## Run
@@ -166,19 +208,19 @@ docker build -t stellantis-login . && docker run -p 8099:8099 stellantis-login
 
 ### Diagnostics
 
-- [ ] **Log when a login starts** (and each step's duration): a timeout
-      currently only shows its end, so the start has to be inferred.
-- [ ] **Startup self-check of the network:** time a DNS lookup and a TCP
-      connect to the brand login hosts and warn when they're slow or far away.
-      Both real-world problems so far were DNS, not the code:
+- [x] **Log when a login starts** and when each step is reached
+      (`reached password after 21.3s`).
+- [x] **Prometheus metrics** on `/metrics`, with an hourly login-page probe
+      that times DNS, connect and page load (see *Metrics*). This replaces
+      the planned startup self-check. Both real-world problems so far were
+      DNS, not the code:
       - dead resolvers in the host's `resolv.conf`: this image is Debian
         (glibc), which tries resolvers one after another, so each lookup
         waited ~8 s for timeouts and the login hit its time limit;
       - geo-DNS: a resolver located (or seen) abroad sends Citroën/Stellantis
         traffic to their Singapore endpoints (~300 ms per round trip), making
         a login take 40–60 s instead of ~10 s.
-- [ ] **Default `LOGIN_TIMEOUT_S` to 90** in the code (it's 60; the app
-      options and the deployment already use 90).
+- [x] **`LOGIN_TIMEOUT_S` defaults to 90.**
 
 ### Integration side
 

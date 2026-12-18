@@ -18,6 +18,8 @@ back to the integration, which exchanges it for tokens itself.
 | `src/stellantis_login/main.py` | HTTP API, settings, host allowlist (`ALLOWED`), error → status/message mapping |
 | `src/stellantis_login/login.py` | Login state machine, selectors (`SEL`), Gigya error codes (`GIGYA_ERRORS`) |
 | `src/stellantis_login/redirect.py` | Authorize-URL validation and code extraction (pure functions) |
+| `src/stellantis_login/metrics.py` | Prometheus metrics (labels: outcomes and step names only) |
+| `src/stellantis_login/probe.py` | Hourly login-page probe without credentials |
 | `tests/test_login_flow.py` | Real Chromium against a local mock of the Gigya + consent pages |
 | `scripts/probe_login_page.py` | Probe a real login page without a real account |
 
@@ -125,4 +127,7 @@ finished (tokens exchanged, vehicle loaded).
   ~8 s per lookup and logins time out. Geo-aware DNS can also send traffic to
   far-away endpoints (seen: Singapore from France, ~300 ms per round trip).
   Check DNS and latency from inside the container before changing selectors.
+- **Metrics labels never carry user data** (emails, codes, tokens, URLs with
+  query strings). Add new outcomes to `metrics.RESULTS` so their series exist
+  from startup.
 - No co-author trailers in commit messages.

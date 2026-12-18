@@ -4,6 +4,8 @@ import logging
 import os
 import time
 
+from typing import Callable
+
 from playwright.async_api import Browser, Page, Request, Response
 
 from .redirect import code_from
@@ -74,9 +76,18 @@ SEL = {
 }
 
 
+StepCallback = Callable[[str], None]
+
+
 async def get_code(browser: Browser, authorize_url: str, redirect_uri: str,
-                   email: str, password: str, timeout_s: float) -> str:
-    """Log in and return the authorization code. Raises a LoginError subclass."""
+                   email: str, password: str, timeout_s: float,
+                   on_step: StepCallback | None = None) -> str:
+    """Log in and return the authorization code. Raises a LoginError subclass.
+
+    on_step is called with "login_page", "password", "consent" and "code" as
+    each step is reached (for metrics and logs).
+    """
+    on_step = on_step or (lambda step: None)
     context = await browser.new_context(locale="en-GB")  # fresh, in-memory profile
     page = await context.new_page()
     found: asyncio.Future[str] = asyncio.get_running_loop().create_future()
@@ -108,8 +119,10 @@ async def get_code(browser: Browser, authorize_url: str, redirect_uri: str,
             except Exception:
                 if not found.done():
                     raise
-            await _drive(page, email, password, found)
-            return await found
+            await _drive(page, email, password, found, on_step)
+            code = await found
+            on_step("code")
+            return code
     except TimeoutError:
         raise Timeout("no code before the time limit") from None
     finally:
@@ -120,7 +133,8 @@ STALL_S = 25      # give up if nothing changes for this long
 POLL_S = 0.5
 
 
-async def _drive(page: Page, email: str, password: str, found: asyncio.Future) -> None:
+async def _drive(page: Page, email: str, password: str, found: asyncio.Future,
+                 on_step: StepCallback = lambda step: None) -> None:
     """Act on whatever page is showing until the code arrives.
 
     Each step (email, password, consent) is acted on at most once: Gigya submits
@@ -147,6 +161,8 @@ async def _drive(page: Page, email: str, password: str, found: asyncio.Future) -
             await _shown(page, SEL["consent"]).click()
             action = "consent"
         elif "password" not in done and await _visible(page, SEL["password"]):
+            if "email" not in done:
+                on_step("login_page")
             if await _visible(page, SEL["email"]):
                 await _type(page, SEL["email"], email)
             await _type(page, SEL["password"], password)
@@ -154,12 +170,15 @@ async def _drive(page: Page, email: str, password: str, found: asyncio.Future) -
             action = "password"
         elif ("email" not in done and "password" not in done
               and await _visible(page, SEL["email"])):  # two-step login: email first
+            on_step("login_page")
             await _type(page, SEL["email"], email)
             await _submit(page)
             action = "email"
 
         if action:
             log.info("step done: %s", action)
+            if action in ("password", "consent"):
+                on_step(action)
             done.add(action)
             last_change = now
         elif now - last_change > STALL_S:

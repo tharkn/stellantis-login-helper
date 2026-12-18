@@ -14,8 +14,12 @@ BODY = {"url": AUTH, "email": "me@example.com", "password": "secret"}
 def client(monkeypatch):
     calls = []
 
-    async def fake_get_code(browser, url, redirect_uri, email, password, timeout_s):
+    async def fake_get_code(browser, url, redirect_uri, email, password, timeout_s,
+                            on_step=None):
         calls.append((url, redirect_uri, email, password))
+        for step in ("login_page", "password", "consent", "code"):
+            if on_step and (password != "wrong" or step == "login_page"):
+                on_step(step)
         if password == "wrong":
             raise InvalidCredentials("Identifiant ou mot de passe invalide [403042]")
         return "CODE123"
@@ -67,3 +71,42 @@ def test_v1_code(client):
     r = client.post("/v1/code", json={"authorize_url": AUTH, "email": "me@example.com",
                                       "password": "secret"})
     assert r.json() == {"code": "CODE123", "redirect_uri": "mymacsdk://oauth2redirect/fr"}
+
+
+def _value(name, **labels):
+    from prometheus_client import REGISTRY
+    return REGISTRY.get_sample_value(name, labels) or 0
+
+
+def test_metrics_count_outcomes(client):
+    ok0 = _value("stellantis_login_attempts_total", result="ok")
+    bad0 = _value("stellantis_login_attempts_total", result="invalid_credentials")
+    unauth0 = _value("stellantis_login_attempts_total", result="unauthorized")
+
+    client.post("/", json=BODY)
+    assert _value("stellantis_login_attempts_total", result="ok") == ok0 + 1
+    assert _value("stellantis_login_last_attempt_success") == 1
+    assert _value("stellantis_login_step_seconds_count", step="code") >= 1
+
+    client.post("/", json={**BODY, "password": "wrong"})
+    assert _value("stellantis_login_attempts_total", result="invalid_credentials") == bad0 + 1
+    assert _value("stellantis_login_last_attempt_success") == 0
+
+
+def test_rejected_requests_do_not_change_last_success(client, monkeypatch):
+    client.post("/", json=BODY)
+    monkeypatch.setattr(main, "API_TOKEN", "t0k")
+    before = _value("stellantis_login_attempts_total", result="unauthorized")
+    client.post("/", json=BODY)
+    assert _value("stellantis_login_attempts_total", result="unauthorized") == before + 1
+    assert _value("stellantis_login_last_attempt_success") == 1  # unchanged
+
+
+def test_metrics_endpoint(client):
+    r = client.get("/metrics")
+    assert r.status_code == 200
+    body = r.text
+    for name in ("stellantis_login_attempts_total", "stellantis_login_probe_success",
+                 "stellantis_login_build_info", "stellantis_login_step_seconds_bucket"):
+        assert name in body
+    assert "me@example.com" not in body and "secret" not in body

@@ -108,3 +108,26 @@ def test_wrong_password_is_invalid_credentials_not_resubmitted(server):
 def test_gigya_error_codes(server, password, error):
     with pytest.raises(error):
         asyncio.run(_login(server, "me@x.com", password))
+
+
+def test_probe_passes_on_login_page_and_fails_without_form(server):
+    from stellantis_login import metrics
+    from stellantis_login.probe import probe_once
+
+    async def run(url):
+        async with async_playwright() as pw:
+            try:
+                browser = await pw.chromium.launch(headless=True)
+            except Exception as e:
+                pytest.skip(f"Chromium not installed: {e}")
+            try:
+                return await probe_once(browser, url, timeout_s=3)
+            finally:
+                await browser.close()
+
+    assert asyncio.run(run(server)) is True
+    assert metrics.PROBE_OK._value.get() == 1
+    before = metrics.PROBE_FAILURES.labels("login_page")._value.get()
+    assert asyncio.run(run(server.replace("/authorize", "/consent"))) is False
+    assert metrics.PROBE_OK._value.get() == 0
+    assert metrics.PROBE_FAILURES.labels("login_page")._value.get() == before + 1

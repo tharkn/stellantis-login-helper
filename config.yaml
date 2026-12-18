@@ -1,6 +1,6 @@
 # Home Assistant app (add-on) manifest
 name: Stellantis Login Helper
-version: "0.2.0"
+version: "0.3.0"
 slug: stellantis_login
 description: Self-hosted login service for the Stellantis Vehicles integration
 arch:
