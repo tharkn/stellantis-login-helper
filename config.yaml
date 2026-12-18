@@ -1,0 +1,25 @@
+# Home Assistant app (add-on) manifest
+name: Stellantis Login Helper
+version: "0.1.0"
+slug: stellantis_login
+description: Self-hosted login service for the Stellantis Vehicles integration
+arch:
+  - amd64
+  - aarch64
+startup: application
+boot: auto
+init: false
+# No published port: Home Assistant reaches it on the internal network at
+# http://local-stellantis-login:8099/
+watchdog: "http://[HOST]:[PORT:8099]/health"
+map:
+  - type: share       # only used when debug_screenshots is on
+    read_only: false
+options:
+  api_token: ""
+  login_timeout_s: 90
+  debug_screenshots: false
+schema:
+  api_token: password?
+  login_timeout_s: int(10,300)
+  debug_screenshots: bool

@@ -1,0 +1,92 @@
+"""End-to-end login loop against a local mock of the Gigya login + consent pages.
+
+Needs Playwright's Chromium (`playwright install chromium`); skipped otherwise.
+"""
+import asyncio
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+import pytest
+from playwright.async_api import async_playwright
+
+from stellantis_login.login import InvalidCredentials, get_code
+
+REDIRECT = "mymacsdk://oauth2redirect/fr"
+
+LOGIN = b"""<html><body>
+<div class="grecaptcha-badge" style="width:256px;height:60px">badge</div>
+<form id="gigya-login-form" onsubmit="return go(event)">
+  <input name="username"><input name="password" type="password">
+  <div class="gigya-error-msg" id="err">Invalid login or password</div>
+  <input type="submit" value="Login">
+</form>
+<script>
+let submits = 0;
+function go(e) {
+  e.preventDefault(); submits++;
+  const f = document.forms[0];
+  if (submits > 1) { document.title = 'DOUBLE-SUBMIT'; return false; }
+  // Gigya-like: background request, form stays visible, then navigates.
+  setTimeout(() => {
+    if (f.password.value === 'right' && f.username.value === 'me@x.com')
+      location = '/consent';
+    else document.getElementById('err').className += ' gigya-error-msg-active';
+  }, 1500);
+  return false;
+}
+</script>
+<style>.gigya-error-msg{display:none}.gigya-error-msg-active{display:block}</style>
+</body></html>"""
+
+CONSENT = b"""<html><body><form id="cvs_from" method="post" action="/authorize-done">
+<input type="submit" value="Accept"></form></body></html>"""
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def _send(self, body: bytes, status=200, headers=()):
+        self.send_response(status)
+        for k, v in headers:
+            self.send_header(k, v)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        path = urlparse(self.path).path
+        self._send(CONSENT if path == "/consent" else LOGIN)
+
+    def do_POST(self):
+        self._send(b"", 302, [("Location", REDIRECT + "?code=TEST-CODE&scope=openid")])
+
+
+@pytest.fixture(scope="module")
+def server():
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{srv.server_port}/authorize"
+    srv.shutdown()
+
+
+async def _login(url, email, password):
+    async with async_playwright() as pw:
+        try:
+            browser = await pw.chromium.launch(headless=True)
+        except Exception as e:
+            pytest.skip(f"Chromium not installed: {e}")
+        try:
+            return await get_code(browser, url, REDIRECT, email, password, 30)
+        finally:
+            await browser.close()
+
+
+def test_full_flow_returns_code(server):
+    assert asyncio.run(_login(server, "me@x.com", "right")) == "TEST-CODE"
+
+
+def test_wrong_password_is_invalid_credentials_not_resubmitted(server):
+    with pytest.raises(InvalidCredentials):
+        asyncio.run(_login(server, "me@x.com", "wrong"))
