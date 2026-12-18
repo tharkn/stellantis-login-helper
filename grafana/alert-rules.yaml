@@ -1,0 +1,190 @@
+# Grafana alert rules for the Stellantis login helper (file provisioning format).
+#
+# Either copy this file to Grafana's provisioning/alerting/ directory, with
+# DS_PROMETHEUS_UID set in Grafana's environment to the UID of the Prometheus
+# data source that scrapes /metrics, or create the group through the API:
+#   PUT /api/v1/provisioning/folder/<folder-uid>/rule-groups/stellantis-login
+# Severities: `critical` only for the probe (the next re-login will fail).
+apiVersion: 1
+groups:
+- orgId: 1
+  name: stellantis-login
+  folder: Stellantis login
+  interval: 5m
+  rules:
+  - uid: stellantis-login-probe-failing
+    title: Stellantis login page probe failing
+    condition: C
+    data:
+    - refId: A
+      relativeTimeRange:
+        from: 600
+        to: 0
+      datasourceUid: ${DS_PROMETHEUS_UID}
+      model:
+        editorMode: code
+        expr: stellantis_login_probe_success
+        instant: true
+        intervalMs: 1000
+        maxDataPoints: 43200
+        range: false
+        refId: A
+    - refId: C
+      datasourceUid: __expr__
+      model:
+        conditions:
+        - evaluator:
+            params:
+            - 1
+            type: lt
+        datasource:
+          type: __expr__
+          uid: __expr__
+        expression: A
+        intervalMs: 1000
+        maxDataPoints: 43200
+        refId: C
+        type: threshold
+    noDataState: OK
+    execErrState: Error
+    for: 1h5m
+    annotations:
+      description: 'Two consecutive hourly probes from {{ $labels.instance }} failed to find the login
+        form. The next Home Assistant re-login will fail. Check `stellantis_login_probe_failures_total`
+        for the failing phase (dns, connect, login_page): DNS caused it before; a page change needs new
+        selectors (scripts/probe_login_page.py).'
+      summary: The MyCitroën login page can't be loaded by the login helper
+    labels:
+      severity: critical
+    isPaused: false
+  - uid: stellantis-login-probe-stale
+    title: Stellantis login probe not running
+    condition: C
+    data:
+    - refId: A
+      relativeTimeRange:
+        from: 600
+        to: 0
+      datasourceUid: ${DS_PROMETHEUS_UID}
+      model:
+        editorMode: code
+        expr: (time() - stellantis_login_probe_last_run_timestamp_seconds > 10800) and on(instance) (time()
+          - process_start_time_seconds > 10800)
+        instant: true
+        intervalMs: 1000
+        maxDataPoints: 43200
+        range: false
+        refId: A
+    - refId: C
+      datasourceUid: __expr__
+      model:
+        conditions:
+        - evaluator:
+            params:
+            - 0
+            type: gt
+        datasource:
+          type: __expr__
+          uid: __expr__
+        expression: A
+        intervalMs: 1000
+        maxDataPoints: 43200
+        refId: C
+        type: threshold
+    noDataState: OK
+    execErrState: Error
+    for: 5m
+    annotations:
+      description: '{{ $labels.instance }} is up but its hourly login-page probe stopped. Restart the
+        stellantis-login group of the home-assistant Nomad job and check its logs.'
+      summary: The login helper's probe hasn't run for 3 hours
+    labels:
+      severity: warning
+    isPaused: false
+  - uid: stellantis-login-failed
+    title: Stellantis login failed
+    condition: C
+    data:
+    - refId: A
+      relativeTimeRange:
+        from: 600
+        to: 0
+      datasourceUid: ${DS_PROMETHEUS_UID}
+      model:
+        editorMode: code
+        expr: sum by (instance, result) (increase(stellantis_login_attempts_total{result=~"captcha|account_locked|login_rejected|unexpected_page|timeout|error"}[1h]))
+        instant: true
+        intervalMs: 1000
+        maxDataPoints: 43200
+        range: false
+        refId: A
+    - refId: C
+      datasourceUid: __expr__
+      model:
+        conditions:
+        - evaluator:
+            params:
+            - 0
+            type: gt
+        datasource:
+          type: __expr__
+          uid: __expr__
+        expression: A
+        intervalMs: 1000
+        maxDataPoints: 43200
+        refId: C
+        type: threshold
+    noDataState: OK
+    execErrState: Error
+    annotations:
+      description: A real login through {{ $labels.instance }} failed with `{{ $labels.result }}` in the
+        last hour (wrong passwords are not alerted). Home Assistant shows it as "Unknown error" when reconfiguring.
+        Check the helper's log for the step it reached.
+      summary: 'A Stellantis login failed: {{ $labels.result }}'
+    labels:
+      severity: warning
+    isPaused: false
+  - uid: stellantis-login-page-slow
+    title: Stellantis login page slow
+    condition: C
+    data:
+    - refId: A
+      relativeTimeRange:
+        from: 600
+        to: 0
+      datasourceUid: ${DS_PROMETHEUS_UID}
+      model:
+        editorMode: code
+        expr: stellantis_login_probe_seconds{phase="login_page"}
+        instant: true
+        intervalMs: 1000
+        maxDataPoints: 43200
+        range: false
+        refId: A
+    - refId: C
+      datasourceUid: __expr__
+      model:
+        conditions:
+        - evaluator:
+            params:
+            - 20
+            type: gt
+        datasource:
+          type: __expr__
+          uid: __expr__
+        expression: A
+        intervalMs: 1000
+        maxDataPoints: 43200
+        refId: C
+        type: threshold
+    noDataState: OK
+    execErrState: Error
+    for: 1h5m
+    annotations:
+      description: 'Two consecutive probes from {{ $labels.instance }} took over 20 s (normal: ~6 s).
+        Both past slowdowns were DNS: dead resolvers, or geo-DNS returning far-away endpoints. Compare
+        `stellantis_login_probe_seconds` dns/connect phases and check the container''s resolvers.'
+      summary: The MyCitroën login page takes {{ humanize $values.A.Value }}s to load
+    labels:
+      severity: warning
+    isPaused: false

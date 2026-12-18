@@ -20,6 +20,7 @@ back to the integration, which exchanges it for tokens itself.
 | `src/stellantis_login/redirect.py` | Authorize-URL validation and code extraction (pure functions) |
 | `src/stellantis_login/metrics.py` | Prometheus metrics (labels: outcomes and step names only) |
 | `src/stellantis_login/probe.py` | Hourly login-page probe without credentials |
+| `grafana/` | Grafana dashboard (import JSON) and alert rules (provisioning YAML); keep them in step with `metrics.py` |
 | `tests/test_login_flow.py` | Real Chromium against a local mock of the Gigya + consent pages |
 | `scripts/probe_login_page.py` | Probe a real login page without a real account |
 

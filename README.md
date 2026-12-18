@@ -122,7 +122,17 @@ credentials** and checks that the login form appears. It catches page
 changes, DNS trouble, far-away endpoints and a broken browser before a real
 login needs them. It is skipped while a real login runs.
 
-Suggested alerts:
+**Grafana.** [`grafana/`](grafana/) has a ready-made dashboard and alert rules:
+
+- [`grafana/dashboard.json`](grafana/dashboard.json): *Dashboards → New → Import*, then
+  pick the Prometheus-compatible data source that scrapes `/metrics`. Rows:
+  health at a glance (probe, page load, last login, version, alert states),
+  probe timings and failures, real logins by outcome and time per step.
+- [`grafana/alert-rules.yaml`](grafana/alert-rules.yaml): the four rules below
+  as a Grafana provisioning file (`critical` only when the probe fails twice
+  in a row; the others are `warning`). See the comment at its top for setup.
+
+The same alerts in plain PromQL, for other alerting setups:
 
 ```promql
 # The login page can't be loaded or has changed (probe runs hourly)
