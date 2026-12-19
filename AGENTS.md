@@ -128,6 +128,24 @@ finished (tokens exchanged, vehicle loaded).
   ~8 s per lookup and logins time out. Geo-aware DNS can also send traffic to
   far-away endpoints (seen: Singapore from France, ~300 ms per round trip).
   Check DNS and latency from inside the container before changing selectors.
+- **Stellantis's servers are quite frequently down.** Both the login
+  servers (`idpcvs.*`) and the connected-car API (`api.groupe-psa.com`) have
+  outages, so when the probe or a login fails, rule them out before touching
+  the code. Signature of a login-server outage (seen 2026-12-19):
+  - `ERR_CONNECTION_RESET` / `Connection reset by peer` on the authorize path,
+    right after the TLS handshake, while `https://idpcvs.citroen.com/` returns
+    **503** with `Server: BigIP`;
+  - **every brand at once** (`idpcvs.peugeot.com`, `.opel.com`, `.driveds.com`
+    too), whatever the user agent, from any network: the MyCitroën app on
+    mobile data can't log in either;
+  - Home Assistant's token refreshes fail the same way, then the car API
+    answers 401 or times out and the car's data goes stale.
+
+  Quick check: `curl -sI https://idpcvs.citroen.com/` (503 during an outage)
+  and `curl -s -o /dev/null -w '%{http_code}' '<authorize URL>'` (exit 56,
+  connection reset). Nothing to fix on our side: wait. Tell the user **not to
+  reconfigure the integration** meanwhile, since a new login fails too; HA keeps
+  its refresh token and reconnects by itself unless the outage outlasts it.
 - **Metrics labels never carry user data** (emails, codes, tokens, URLs with
   query strings). Add new outcomes to `metrics.RESULTS` so their series exist
   from startup.
