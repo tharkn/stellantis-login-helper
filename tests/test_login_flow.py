@@ -131,3 +131,36 @@ def test_probe_passes_on_login_page_and_fails_without_form(server):
     assert asyncio.run(run(server.replace("/authorize", "/consent"))) is False
     assert metrics.PROBE_OK._value.get() == 0
     assert metrics.PROBE_FAILURES.labels("login_page")._value.get() == before + 1
+
+
+def test_probe_failure_reason_is_one_safe_line():
+    from stellantis_login.probe import _why
+
+    reset = Exception("Page.goto: net::ERR_CONNECTION_RESET at "
+                      "https://idp.example/am/oauth2/authorize?client_id=x&state=secret\n"
+                      "Call log:\n  - navigating to ...")
+    assert _why(reset) == ("Exception: Page.goto: net::ERR_CONNECTION_RESET at "
+                           "https://idp.example/am/oauth2/authorize")
+    assert _why(TimeoutError()) == "TimeoutError"
+    assert len(_why(Exception("x" * 500))) <= len("Exception: ") + 200
+
+
+def test_probe_logs_why_it_failed(server, caplog):
+    from stellantis_login.probe import probe_once
+
+    async def run(url):
+        async with async_playwright() as pw:
+            try:
+                browser = await pw.chromium.launch(headless=True)
+            except Exception as e:
+                pytest.skip(f"Chromium not installed: {e}")
+            try:
+                return await probe_once(browser, url, timeout_s=2)
+            finally:
+                await browser.close()
+
+    with caplog.at_level("WARNING", logger="stellantis_login.probe"):
+        assert asyncio.run(run(server.replace("/authorize", "/consent") + "?q=secret")) is False
+    msg = caplog.records[-1].getMessage()
+    assert msg.startswith("probe failed at login_page: TimeoutError: ") and "Timeout" in msg
+    assert "secret" not in msg and "\n" not in msg

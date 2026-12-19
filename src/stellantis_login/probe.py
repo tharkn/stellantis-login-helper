@@ -7,6 +7,7 @@ far-away endpoints, a broken browser.
 """
 import asyncio
 import logging
+import re
 import socket
 import time
 from urllib.parse import urlparse
@@ -17,6 +18,18 @@ from . import metrics
 from .login import SEL
 
 log = logging.getLogger(__name__)
+
+
+def _why(e: BaseException) -> str:
+    """One-line, log-safe reason: the error's first line, query strings removed.
+
+    Playwright puts the cause on the first line (net::ERR_CONNECTION_RESET,
+    Timeout 60000ms exceeded); the rest is a call log. URLs lose their query
+    string so no parameter ever reaches the log.
+    """
+    first = (str(e).strip().splitlines() or [""])[0]
+    first = re.sub(r"(https?://[^\s?#]+)[?#]\S*", r"\1", first).strip()
+    return f"{type(e).__name__}: {first[:200]}" if first else type(e).__name__
 
 # The MyCitroën app's public authorize URL (client id from the Stellantis
 # Vehicles integration's configs.json). Loading it does not log anyone in.
@@ -61,7 +74,7 @@ async def probe_once(browser: Browser, url: str, timeout_s: float = 60) -> bool:
         reason = phase if phase in metrics.PROBE_PHASES else "error"
         metrics.PROBE_FAILURES.labels(reason).inc()
         metrics.PROBE_OK.set(0)
-        log.warning("probe failed at %s: %s", phase, type(e).__name__)
+        log.warning("probe failed at %s: %s", phase, _why(e))
         return False
     metrics.PROBE_OK.set(1)
     log.info("probe ok: dns %.2fs, connect %.2fs, login page %.1fs",
